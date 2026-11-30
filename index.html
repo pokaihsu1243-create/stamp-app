@@ -554,6 +554,20 @@
         </div>
     </main>
 
+    <!-- 分享：檔案已準備好（瀏覽器拒絕自動叫出分享選單時使用） -->
+    <div id="share-ready-modal" class="hidden fixed inset-0 z-50 bg-black bg-opacity-50 flex items-center justify-center p-4">
+        <div class="bg-white rounded-xl shadow-2xl w-full max-w-sm p-5 space-y-3 text-center">
+            <div class="text-3xl">📄</div>
+            <h3 class="font-bold text-gray-800">檔案已準備好</h3>
+            <p id="share-ready-name" class="text-xs text-gray-500 break-all"></p>
+            <div class="flex gap-2 pt-1">
+                <button type="button" id="share-ready-download" class="flex-1 py-2.5 rounded border border-gray-300 text-sm font-bold text-gray-700 hover:bg-gray-50">下載存檔</button>
+                <button type="button" id="share-ready-share" class="flex-1 py-2.5 rounded bg-green-600 hover:bg-green-700 text-white text-sm font-bold">分享</button>
+            </div>
+            <button type="button" id="share-ready-close" class="text-xs text-gray-400 hover:text-gray-600">取消</button>
+        </div>
+    </div>
+
     <!-- 手寫簽名板 -->
     <div id="sign-pad-modal" class="hidden fixed inset-0 z-50 bg-black bg-opacity-50 flex items-center justify-center p-4">
         <div class="bg-white rounded-xl shadow-2xl w-full max-w-xl p-4 space-y-3">
@@ -2902,17 +2916,26 @@
             try {
                 const { pdfBytes, newFileName } = await generatePdfData();
                 const file = new File([pdfBytes], newFileName, { type: 'application/pdf' });
-                
+
                 // 檢查是否為行動裝置
                 const isMobile = /Android|webOS|iPhone|iPad|iPod|BlackBerry|IEMobile|Opera Mini/i.test(navigator.userAgent);
 
                 // 行動裝置且支援分享 API 時彈出原生分享 (LINE, Email, WeChat)
                 if (isMobile && navigator.canShare && navigator.canShare({ files: [file] })) {
-                    await navigator.share({
-                        files: [file],
-                        title: '簽核文件分享',
-                        text: '請查看此簽核完成的 PDF 文件。',
-                    });
+                    // PDF 已做好就先收掉「處理中」：Android 分享到某些 App 或按返回時，share() 可能永遠不回報，
+                    // 若等它結束才收，畫面會一直卡在「處理中」
+                    loadingOverlay.style.display = 'none';
+                    try {
+                        await navigator.share({
+                            files: [file],
+                            title: '簽核文件分享',
+                            text: '請查看此簽核完成的 PDF 文件。',
+                        });
+                    } catch (err) {
+                        // 產生 PDF 太久，瀏覽器不認定是「剛按按鈕」而拒絕叫出分享 → 讓使用者再按一次
+                        if (err.name === 'NotAllowedError') showShareReady(file, pdfBytes, newFileName);
+                        else throw err;
+                    }
                 } else if (!isMobile && saveDirHandle) {
                     // 桌機且已設定資料夾 → 直接寫入
                     const saved = await saveToFolder(pdfBytes, newFileName);
@@ -2930,6 +2953,26 @@
                 loadingOverlay.style.display = 'none';
             }
         });
+
+        // 「檔案已準備好」小視窗：重新按一次＝新的使用者操作，分享選單才叫得出來
+        function showShareReady(file, pdfBytes, fileName) {
+            const m = document.getElementById('share-ready-modal');
+            document.getElementById('share-ready-name').textContent = fileName;
+            m.classList.remove('hidden');
+            document.getElementById('share-ready-share').onclick = async () => {
+                m.classList.add('hidden');
+                try {
+                    await navigator.share({ files: [file], title: '簽核文件分享', text: '請查看此簽核完成的 PDF 文件。' });
+                } catch (err) {
+                    if (err.name !== 'AbortError') { console.error(err); download(pdfBytes, fileName, 'application/pdf'); }
+                }
+            };
+            document.getElementById('share-ready-download').onclick = () => {
+                m.classList.add('hidden');
+                download(pdfBytes, fileName, 'application/pdf');
+            };
+            document.getElementById('share-ready-close').onclick = () => m.classList.add('hidden');
+        }
 
         function download(data, filename, type) {
             const file = new Blob([data], { type: type });
